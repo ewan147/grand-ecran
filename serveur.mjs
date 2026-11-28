@@ -10,7 +10,7 @@
 // N'écoute que la machine (127.0.0.1). Journal : data/grand-ecran.log (jamais d'adresse complète : elle porte un jeton).
 
 import { createServer } from "node:http";
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { relayer } from "./lib/flux.mjs";
@@ -43,7 +43,11 @@ async function regarder(id) {
     robot.message = "ouverture de l'Opera robot (invisible)…";
     const ws = await opera.navigateur();
     robot.message = "recherche de la vidéo du match…";
-    const r = await trouverFlux({ adresseWs: ws, url: urlMatch(id), journal: (l) => { robot.message = l; journal(`match ${id} : ${l}`); } });
+    const r = await trouverFlux({
+      adresseWs: ws, url: urlMatch(id),
+      journal: (l) => { robot.message = l; journal(`match ${id} : ${l}`); },
+      capture: (octets) => writeFileSync(join(DATA, "derniere-page.jpg"), octets),
+    });
     robot.ouvert = r;
     robot.message = "flux trouvé";
     return { flux: r.flux, site: "https://www.winamax.fr" };
@@ -63,16 +67,18 @@ const routes = {
   },
   "POST /api/regarder": (corps) => regarder(corps.id),
   "POST /api/connexion": async () => {
+    if (robot.occupe) throw Object.assign(new Error("une recherche de vidéo est en cours : attends sa fin, puis reclique."), { code: 409 });
+    if (await opera.connexionOuverte()) return { ok: true, message: "La fenêtre de connexion est déjà ouverte (regarde dans la barre des tâches)." };
     if (robot.ouvert) { await robot.ouvert.fermer(); robot.ouvert = null; }
-    await opera.lancer({ visible: true, url: "https://www.winamax.fr/account/login.php" });
+    await opera.ouvrirConnexion("https://www.winamax.fr/paris-sportifs");
     journal("fenêtre de connexion ouverte (visible)");
-    return { ok: true, message: "Connecte-toi à Winamax dans la fenêtre Opera qui s'ouvre, puis ferme-la." };
+    return { ok: true, message: "Dans la fenêtre Opera : clique « Se connecter » en haut de Winamax, connecte-toi, coche « Se souvenir de moi » si proposé, puis ferme la fenêtre." };
   },
   "POST /api/arreter": async () => {
     if (robot.ouvert) { await robot.ouvert.fermer(); robot.ouvert = null; }
     return { ok: true };
   },
-  "GET /api/etat": async () => ({ occupe: robot.occupe, message: robot.message, robotEnMarche: await opera.enMarche() }),
+  "GET /api/etat": async () => ({ occupe: robot.occupe, message: robot.message, robotEnMarche: await opera.enMarche(), connexionOuverte: await opera.connexionOuverte() }),
 };
 
 const TYPES = { html: "text/html", js: "text/javascript", css: "text/css", svg: "image/svg+xml", png: "image/png" };
