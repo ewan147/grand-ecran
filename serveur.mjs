@@ -1,0 +1,119 @@
+// Grand écran : regarder un match de Winamax TV en grand, plus net, avec le son. http://localhost:4390
+//
+//   GET  /api/matchs     matchs diffusés sur Winamax TV (page publique, sans compte)
+//   POST /api/regarder   { id } → l'Opera robot ouvre le match, trouve le flux tout seul → { flux, site }
+//   POST /api/connexion  ouvre l'Opera du projet, VISIBLE, sur Winamax : Ewan s'y connecte lui-même, une fois
+//   POST /api/arreter    ferme l'onglet du match dans l'Opera robot
+//   GET  /api/etat       ce que fait le robot
+//   GET  /flux?u=…       relais du flux pour le lecteur (lib/flux.mjs : DRM refusé, appels d'autres sites refusés)
+//
+// N'écoute que la machine (127.0.0.1). Journal : data/grand-ecran.log (jamais d'adresse complète : elle porte un jeton).
+
+import { createServer } from "node:http";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { relayer } from "./lib/flux.mjs";
+import { creerOpera } from "./lib/opera.mjs";
+import { trouverFlux } from "./lib/chasseur.mjs";
+import { lireMatchsTv, urlMatch } from "./lib/winamax.mjs";
+import { reserverPort } from "./lib/port.mjs";
+
+const RACINE = dirname(fileURLToPath(import.meta.url));
+const DATA = join(RACINE, "data");
+const PORT = Number(process.env.GRAND_ECRAN_PORT || 4390);
+mkdirSync(DATA, { recursive: true });
+
+function journal(ligne) {
+  const l = `${new Date().toLocaleString("fr-FR")} ${ligne}`;
+  console.log(l);
+  try { appendFileSync(join(DATA, "grand-ecran.log"), l + "\n", "utf8"); } catch {}
+}
+
+const opera = creerOpera({ profil: join(DATA, "profil-opera"), port: reserverPort("grand-ecran:winamax") });
+const robot = { occupe: false, message: "prêt", ouvert: null };
+let cacheMatchs = { quand: 0, matchs: [] };
+
+async function regarder(id) {
+  if (!/^\d+$/.test(String(id))) throw Object.assign(new Error("identifiant de match invalide"), { code: 400 });
+  if (robot.occupe) throw Object.assign(new Error("une recherche est déjà en cours"), { code: 409 });
+  robot.occupe = true;
+  try {
+    if (robot.ouvert) { await robot.ouvert.fermer(); robot.ouvert = null; }
+    robot.message = "ouverture de l'Opera robot (invisible)…";
+    const ws = await opera.navigateur();
+    robot.message = "recherche de la vidéo du match…";
+    const r = await trouverFlux({ adresseWs: ws, url: urlMatch(id), journal: (l) => { robot.message = l; journal(`match ${id} : ${l}`); } });
+    robot.ouvert = r;
+    robot.message = "flux trouvé";
+    return { flux: r.flux, site: "https://www.winamax.fr" };
+  } catch (e) {
+    robot.message = `échec : ${e.message}`;
+    journal(`match ${id} : échec — ${e.message}`);
+    throw e;
+  } finally {
+    robot.occupe = false;
+  }
+}
+
+const routes = {
+  "GET /api/matchs": async () => {
+    if (Date.now() - cacheMatchs.quand > 60_000) cacheMatchs = { quand: Date.now(), matchs: await lireMatchsTv() };
+    return { matchs: cacheMatchs.matchs };
+  },
+  "POST /api/regarder": (corps) => regarder(corps.id),
+  "POST /api/connexion": async () => {
+    if (robot.ouvert) { await robot.ouvert.fermer(); robot.ouvert = null; }
+    await opera.lancer({ visible: true, url: "https://www.winamax.fr/account/login.php" });
+    journal("fenêtre de connexion ouverte (visible)");
+    return { ok: true, message: "Connecte-toi à Winamax dans la fenêtre Opera qui s'ouvre, puis ferme-la." };
+  },
+  "POST /api/arreter": async () => {
+    if (robot.ouvert) { await robot.ouvert.fermer(); robot.ouvert = null; }
+    return { ok: true };
+  },
+  "GET /api/etat": async () => ({ occupe: robot.occupe, message: robot.message, robotEnMarche: await opera.enMarche() }),
+};
+
+const TYPES = { html: "text/html", js: "text/javascript", css: "text/css", svg: "image/svg+xml", png: "image/png" };
+
+function lireCorps(req) {
+  return new Promise((ok) => {
+    let s = "";
+    req.on("data", (d) => (s += d)).on("end", () => { try { ok(JSON.parse(s || "{}")); } catch { ok({}); } });
+  });
+}
+
+createServer(async (req, res) => {
+  const chemin = new URL(req.url, "http://x").pathname;
+  const json = (code, o) => res.writeHead(code, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }).end(JSON.stringify(o));
+  if (req.method === "GET" && chemin === "/flux") {
+    try {
+      await relayer(req, res, { journal: (l) => journal(`relais : ${l}`) });
+    } catch (e) {
+      journal(`relais : erreur ${e.message}`);
+      if (!res.headersSent) res.writeHead(500).end(e.message);
+      else res.end();
+    }
+    return;
+  }
+  const route = routes[`${req.method} ${chemin}`];
+  if (route) {
+    // Les actions (POST) ne viennent que de la page elle-même.
+    const site = req.headers["sec-fetch-site"];
+    if (req.method === "POST" && site && site !== "same-origin") return json(403, { erreur: "appel refusé" });
+    try {
+      return json(200, await route(req.method === "POST" ? await lireCorps(req) : {}));
+    } catch (e) {
+      return json(e.code === 400 || e.code === 409 ? e.code : 500, { erreur: e.message });
+    }
+  }
+  const fichier = chemin === "/" ? "index.html" : chemin.slice(1);
+  const ext = fichier.split(".").pop();
+  if (req.method === "GET" && /^[\w.-]+$/.test(fichier) && TYPES[ext]) {
+    try {
+      return res.writeHead(200, { "content-type": `${TYPES[ext]}; charset=utf-8`, "cache-control": "no-store" }).end(readFileSync(join(RACINE, "public", fichier)));
+    } catch {}
+  }
+  res.writeHead(404).end();
+}).listen(PORT, "127.0.0.1", () => journal(`Grand écran prêt : http://localhost:${PORT}`));

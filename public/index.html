@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grand écran</title>
+<!--
+  Grand écran (demande d'Ewan du 28/11/2026) : on clique un match de Winamax TV, le serveur trouve la vidéo tout seul
+  (Opera robot invisible), et cette page l'affiche en grand, avec le son, agrandie (Lanczos) et rendue plus nette
+  (renforcement des détails sans halo). Secours : coller une adresse .m3u8, ou filmer un onglet.
+  Essais : ?essai (mire), ?flux=<adresse .m3u8>.
+-->
+<style>
+  :root { --fond: #0b0d10; --barre: #15181d; --panneau: #11141a; --texte: #e8eaed; --doux: #a9b0b8; --accent: #2563eb; --bord: #2a2f37; --direct: #e5484d; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--fond); color: var(--texte); font: 15px/1.4 system-ui, "Segoe UI", sans-serif; }
+  body { display: grid; grid-template-rows: auto 1fr; grid-template-columns: 300px 1fr; grid-template-areas: "barre barre" "liste ecran"; }
+  header { grid-area: barre; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; background: var(--barre); border-bottom: 1px solid var(--bord); }
+  header h1 { font-size: 17px; margin: 0 8px 0 0; font-weight: 650; }
+  button, select, input[type=url] { font: inherit; color: var(--texte); background: #222730; border: 1px solid var(--bord); border-radius: 6px; padding: 6px 10px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.principal { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.actif { border-color: var(--accent); background: #1b2a4a; }
+  button[disabled] { opacity: .45; cursor: default; }
+  label { color: var(--doux); display: flex; align-items: center; gap: 6px; }
+  #etat { color: var(--doux); margin-left: auto; font-variant-numeric: tabular-nums; max-width: 46ch; }
+  aside { grid-area: liste; background: var(--panneau); border-right: 1px solid var(--bord); overflow-y: auto; padding: 10px; }
+  aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--doux); margin: 6px 4px 10px; font-weight: 600; }
+  .match { display: block; width: 100%; text-align: left; margin: 0 0 6px; padding: 8px 10px; background: #181c23; }
+  .match .sport { font-size: 12px; color: var(--doux); }
+  .match .titre { display: block; margin-top: 2px; }
+  .match .direct { color: #fff; background: var(--direct); border-radius: 4px; padding: 0 5px; font-size: 11px; font-weight: 700; margin-right: 6px; }
+  .match.choisi { border-color: var(--accent); }
+  details { margin-top: 14px; color: var(--doux); }
+  details summary { cursor: pointer; padding: 4px; }
+  details .ligne { display: flex; flex-direction: column; gap: 6px; margin: 8px 4px; }
+  main { grid-area: ecran; position: relative; min-height: 0; min-width: 0; display: grid; place-items: center; overflow: hidden; }
+  #ecran { display: none; }
+  #boite-rtx { position: relative; overflow: hidden; display: none; }
+  #boite-rtx video { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  #aide { max-width: 560px; padding: 24px; color: var(--doux); }
+  #aide h2 { color: var(--texte); font-size: 24px; margin: 0 0 12px; }
+  #aide b { color: var(--texte); }
+  #recadrage { position: absolute; inset: 0; display: none; place-items: center; background: #000c; }
+  #recadrage .cadre { position: relative; cursor: crosshair; user-select: none; }
+  #recadrage canvas { display: block; max-width: 92%; max-height: 80vh; }
+  #zone { position: absolute; border: 2px solid var(--accent); background: #2563eb22; pointer-events: none; display: none; }
+  #recadrage p { margin: 10px 0 0; text-align: center; color: var(--texte); }
+  body.plein { grid-template-columns: 1fr; grid-template-rows: 1fr; grid-template-areas: "ecran"; }
+  body.plein header, body.plein aside { display: none; }
+  @media (max-width: 760px) {
+    body { grid-template-columns: 1fr; grid-template-rows: auto auto 1fr; grid-template-areas: "barre" "liste" "ecran"; }
+    aside { max-height: 34vh; border-right: 0; border-bottom: 1px solid var(--bord); }
+    #etat { width: 100%; margin: 0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Grand écran</h1>
+  <button id="connexion" title="Une seule fois : connecte-toi à Winamax dans l'Opera du projet">Se connecter à Winamax</button>
+  <label>Image
+    <select id="mode">
+      <option value="filtre">Netteté renforcée</option>
+      <option value="rtx">Carte graphique (RTX)</option>
+    </select>
+  </label>
+  <label>Netteté <input id="nettete" type="range" min="0" max="1" step="0.05" value="0.7"></label>
+  <label>Éclat <input id="eclat" type="range" min="0" max="1" step="0.05" value="0.3"></label>
+  <button id="comparer" disabled title="Moitié gauche : image d'origine ; moitié droite : améliorée">Avant | après</button>
+  <button id="recadrer" disabled>Recadrer</button>
+  <button id="plein" disabled>Plein écran</button>
+  <button id="arreter" disabled>Arrêter</button>
+  <span id="etat" role="status">Choisis un match</span>
+</header>
+<aside>
+  <h2>Winamax TV</h2>
+  <div id="matchs"><p style="color:var(--doux);margin:4px">Chargement…</p></div>
+  <details>
+    <summary>Autres moyens</summary>
+    <div class="ligne">
+      <input id="adresse" type="url" placeholder="Adresse du flux (.m3u8)" aria-label="Adresse du flux vidéo">
+      <button id="lire">Lire cette adresse</button>
+      <button id="choisir">Filmer un onglet</button>
+    </div>
+  </details>
+</aside>
+<main>
+  <div id="aide">
+    <h2>Un match en grand</h2>
+    <p>Clique un match <b>en direct</b> à gauche : la vidéo arrive toute seule, en 10 à 40 secondes.</p>
+    <p>La première fois, clique <b>Se connecter à Winamax</b>, connecte-toi dans la fenêtre Opera qui s'ouvre, puis ferme-la.</p>
+    <p><b>Avant | après</b> coupe l'écran en deux pour voir la différence.</p>
+  </div>
+  <canvas id="ecran"></canvas>
+  <div id="boite-rtx"><video id="video-rtx" muted playsinline></video></div>
+  <div id="recadrage">
+    <div>
+      <div class="cadre"><canvas id="apercu"></canvas><div id="zone"></div></div>
+      <p>Trace un rectangle autour de la vidéo. Échap pour annuler.</p>
+    </div>
+  </div>
+</main>
+<video id="source" playsinline style="display:none"></video>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const source = $("source"), ecran = $("ecran"), etat = $("etat");
+let flux = null, hls = null, actif = false, recadre = null, coupe = false, images = 0, dernierCompte = performance.now(), ips = 0;
+
+const garder = (k, v) => { try { localStorage.setItem("grand-ecran:" + k, JSON.stringify(v)); } catch {} };
+const relire = (k, d) => { try { const v = localStorage.getItem("grand-ecran:" + k); return v ? JSON.parse(v) : d; } catch { return d; } };
+$("mode").value = relire("mode", "filtre");
+$("nettete").value = relire("nettete", 0.7);
+$("eclat").value = relire("eclat", 0.3);
+
+// ── Rendu WebGL2 : 1) agrandissement Lanczos-3 ; 2) renforcement des détails sur la luminance, borné pour ne pas
+//    créer de halo, plus un léger éclat (contraste et couleurs). « Avant | après » : moitié gauche en bilinéaire simple.
+const gl = ecran.getContext("webgl2", { alpha: false, antialias: false });
+const SOMMETS = `#version 300 es
+in vec2 p; out vec2 uv;
+void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }`;
+const AGRANDIR = `#version 300 es
+precision highp float;
+in vec2 uv; out vec4 couleur;
+uniform sampler2D img; uniform vec2 tailleSrc; uniform vec4 cadre;
+float sinc(float x) { x *= 3.14159265; return abs(x) < 1e-4 ? 1.0 : sin(x) / x; }
+float lz(float x) { x = abs(x); return x < 3.0 ? sinc(x) * sinc(x / 3.0) : 0.0; }
+void main() {
+  vec2 pos = cadre.xy + vec2(uv.x, 1.0 - uv.y) * cadre.zw;
+  vec2 t = pos * tailleSrc - 0.5, f = fract(t), b = floor(t);
+  vec3 s = vec3(0.0); float w = 0.0;
+  for (int j = -2; j <= 3; j++) for (int i = -2; i <= 3; i++) {
+    float k = lz(float(i) - f.x) * lz(float(j) - f.y);
+    s += texture(img, (b + vec2(float(i), float(j)) + 0.5) / tailleSrc).rgb * k; w += k;
+  }
+  couleur = vec4(clamp(s / w, 0.0, 1.0), 1.0);
+}`;
+const AFFINER = `#version 300 es
+precision highp float;
+in vec2 uv; out vec4 couleur;
+uniform sampler2D img; uniform sampler2D brut; uniform vec4 cadre;
+uniform float force, eclat, rayon, coupe;
+const vec3 L = vec3(0.299, 0.587, 0.114);
+vec3 lire(vec2 d) { return texture(img, uv + d / vec2(textureSize(img, 0))).rgb; }
+void main() {
+  vec2 q = vec2(uv.x, 1.0 - uv.y);
+  if (coupe > 0.0 && uv.x < coupe) {
+    couleur = vec4(texture(brut, cadre.xy + q * cadre.zw).rgb, 1.0);
+    if (uv.x > coupe - 0.0015) couleur = vec4(1.0);
+    return;
+  }
+  vec3 e = lire(vec2(0.0));
+  vec3 n = lire(vec2(0.0, rayon)), s = lire(vec2(0.0, -rayon)), o = lire(vec2(-rayon, 0.0)), est = lire(vec2(rayon, 0.0));
+  vec3 no = lire(vec2(-rayon, rayon)), ne = lire(vec2(rayon, rayon)), so = lire(vec2(-rayon, -rayon)), se = lire(vec2(rayon, -rayon));
+  vec3 flou = (e * 4.0 + (n + s + o + est) * 2.0 + no + ne + so + se) / 16.0;
+  float detail = dot(e - flou, L);
+  float mn = min(dot(e, L), min(min(dot(n, L), dot(s, L)), min(dot(o, L), dot(est, L))));
+  float mx = max(dot(e, L), max(max(dot(n, L), dot(s, L)), max(dot(o, L), dot(est, L))));
+  float y = dot(e, L), y2 = clamp(y + detail * force * 3.0, mn - 0.03, mx + 0.03);
+  vec3 c = e + (y2 - y);
+  // Éclat : un peu de contraste et de couleur.
+  c = (c - 0.5) * (1.0 + 0.12 * eclat) + 0.5;
+  float g = dot(c, L);
+  c = mix(vec3(g), c, 1.0 + 0.3 * eclat);
+  couleur = vec4(clamp(c, 0.0, 1.0), 1.0);
+}`;
+function programme(fs) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, SOMMETS], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.bindAttribLocation(p, 0, "p"); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+function texture() {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  return t;
+}
+let pAgrandir, pAffiner, texSource, texInter, tampon, tailleInter = "";
+if (gl) {
+  pAgrandir = programme(AGRANDIR); pAffiner = programme(AFFINER);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  texSource = texture(); texInter = texture(); tampon = gl.createFramebuffer();
+}
+
+function tailleSortie(lSrc, hSrc) {
+  const zone = document.querySelector("main").getBoundingClientRect(), r = devicePixelRatio || 1;
+  const echelle = Math.min(zone.width / lSrc, zone.height / hSrc);
+  return { l: Math.max(1, Math.round(lSrc * echelle * r)), h: Math.max(1, Math.round(hSrc * echelle * r)), css: [lSrc * echelle, hSrc * echelle], echelle: echelle * r };
+}
+const cadreActuel = () => recadre || { x: 0, y: 0, l: 1, h: 1 };
+
+function dessiner() {
+  if (!actif) return;
+  requestAnimationFrame(dessiner);
+  const L = source.videoWidth, H = source.videoHeight;
+  if (!L || !H) return;
+  const c = cadreActuel(), lSrc = c.l * L, hSrc = c.h * H, s = tailleSortie(lSrc, hSrc);
+  images++;
+  const t = performance.now();
+  if (t - dernierCompte > 1000) { ips = Math.round(images * 1000 / (t - dernierCompte)); images = 0; dernierCompte = t; }
+  etat.textContent = `Vidéo ${Math.round(lSrc)}×${Math.round(hSrc)} → ${s.l}×${s.h} · ${ips} i/s`;
+  if ($("mode").value === "rtx") return placerRtx(c, L, H, s);
+  if (!gl) { etat.textContent = "WebGL2 indisponible : passe en mode Carte graphique."; return; }
+  if (ecran.width !== s.l || ecran.height !== s.h) { ecran.width = s.l; ecran.height = s.h; }
+  ecran.style.width = s.css[0] + "px"; ecran.style.height = s.css[1] + "px";
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texSource);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  const cle = s.l + "x" + s.h;
+  if (cle !== tailleInter) {
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texInter);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, s.l, s.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tampon);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texInter, 0);
+    tailleInter = cle;
+  }
+  gl.viewport(0, 0, s.l, s.h);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, tampon);
+  gl.useProgram(pAgrandir);
+  gl.uniform1i(gl.getUniformLocation(pAgrandir, "img"), 1);
+  gl.uniform2f(gl.getUniformLocation(pAgrandir, "tailleSrc"), L, H);
+  gl.uniform4f(gl.getUniformLocation(pAgrandir, "cadre"), c.x, c.y, c.l, c.h);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.useProgram(pAffiner);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texInter);
+  gl.uniform1i(gl.getUniformLocation(pAffiner, "img"), 0);
+  gl.uniform1i(gl.getUniformLocation(pAffiner, "brut"), 1);
+  gl.uniform4f(gl.getUniformLocation(pAffiner, "cadre"), c.x, c.y, c.l, c.h);
+  gl.uniform1f(gl.getUniformLocation(pAffiner, "force"), Number($("nettete").value));
+  gl.uniform1f(gl.getUniformLocation(pAffiner, "eclat"), Number($("eclat").value));
+  // Rayon du renforcement : suit l'agrandissement (un détail de la vidéo couvre `echelle` pixels de l'écran).
+  gl.uniform1f(gl.getUniformLocation(pAffiner, "rayon"), Math.min(4, Math.max(1, s.echelle * 0.8)));
+  gl.uniform1f(gl.getUniformLocation(pAffiner, "coupe"), coupe ? 0.5 : 0);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+function placerRtx(c, L, H, s) {
+  const boite = $("boite-rtx"), v = $("video-rtx"), k = s.css[0] / (c.l * L);
+  boite.style.width = s.css[0] + "px"; boite.style.height = s.css[1] + "px";
+  v.style.width = L + "px"; v.style.height = H + "px";
+  v.style.transform = `scale(${k}) translate(${-c.x * L}px, ${-c.y * H}px)`;
+}
+
+function afficherMode() {
+  const rtx = $("mode").value === "rtx";
+  ecran.style.display = actif && !rtx ? "block" : "none";
+  $("boite-rtx").style.display = actif && rtx ? "block" : "none";
+  $("nettete").disabled = $("eclat").disabled = rtx;
+  $("comparer").disabled = !actif || rtx;
+}
+
+/**
+ * Onglet filmé : `source` porte l'image et le son. Flux direct : `video-rtx` décode le flux (avec le son), c'est sur
+ * elle que la carte NVIDIA peut appliquer sa super-résolution ; `source` n'en garde qu'une copie pour le rendu WebGL.
+ */
+async function demarrer(direct = false) {
+  const rtx = $("video-rtx");
+  if (direct) {
+    rtx.muted = false; rtx.volume = 1;
+    await rtx.play().catch(() => {});
+    source.srcObject = rtx.captureStream ? rtx.captureStream() : null;
+    source.muted = true;
+    await source.play().catch(() => {});
+  } else {
+    source.muted = false; source.volume = 1;
+    await source.play().catch(() => {});
+    rtx.muted = true; rtx.srcObject = flux;
+    await rtx.play().catch(() => {});
+  }
+  actif = true;
+  $("aide").style.display = "none";
+  for (const id of ["recadrer", "plein", "arreter"]) $(id).disabled = false;
+  afficherMode();
+  requestAnimationFrame(dessiner);
+}
+
+async function brancher(nouveau) {
+  arreter();
+  flux = nouveau;
+  recadre = relire("recadre", null);
+  source.srcObject = flux;
+  await demarrer();
+  flux.getVideoTracks()[0].addEventListener("ended", () => arreter());
+  if (!flux.getAudioTracks().length) etat.textContent = "Pas de son : recommence et coche « Partager aussi l'audio ».";
+  if (!recadre) setTimeout(ouvrirRecadrage, 600);
+}
+
+/** Lecture d'une adresse .m3u8, toujours par le relais du serveur (/flux). */
+function lireAdresse(adresse, site = "") {
+  arreter(false);
+  recadre = null;
+  if (!window.Hls || !Hls.isSupported()) { etat.textContent = "Lecteur HLS indisponible (pas d'accès à cdn.jsdelivr.net ?)."; return; }
+  etat.textContent = "Ouverture du flux…";
+  const relais = `/flux?u=${encodeURIComponent(adresse)}${site ? `&r=${encodeURIComponent(site)}` : ""}`;
+  hls = new Hls({ lowLatencyMode: true, backBufferLength: 30 });
+  hls.on(Hls.Events.MANIFEST_PARSED, (_, d) => {
+    const n = d.levels.at(-1);
+    if (n) etat.textContent = `Flux trouvé, jusqu'à ${n.width}×${n.height}`;
+    demarrer(true);
+  });
+  hls.on(Hls.Events.ERROR, (_, d) => {
+    if (!d.fatal) return;
+    const code = d.response?.code ?? d.networkDetails?.status;
+    let raison;
+    if (code === 451 || d.type === Hls.ErrorTypes.KEY_SYSTEM_ERROR) raison = "vidéo protégée contre la copie (DRM) : elle ne se lit que sur le site. Essaie « Filmer un onglet ».";
+    else if (code === 401 || code === 403) raison = `le serveur vidéo refuse (erreur ${code}) : l'adresse a expiré. Reclique le match.`;
+    else if (d.type === Hls.ErrorTypes.NETWORK_ERROR) raison = `le serveur vidéo ne répond pas${code ? ` (erreur ${code})` : ""}. Reclique le match.`;
+    else raison = `${d.type} / ${d.details}`;
+    arreter(false);
+    etat.textContent = "Lecture impossible : " + raison;
+  });
+  hls.loadSource(relais);
+  hls.attachMedia($("video-rtx"));
+}
+
+function arreter(effacerEtat = true) {
+  if (flux) for (const p of flux.getTracks()) p.stop();
+  if (hls) { hls.destroy(); hls = null; }
+  if (source.srcObject && !flux) for (const p of source.srcObject.getTracks()) p.stop();
+  actif = false; flux = null; source.srcObject = null;
+  const v = $("video-rtx"); v.srcObject = null; v.removeAttribute("src"); v.muted = true;
+  for (const id of ["recadrer", "plein", "arreter", "comparer"]) $(id).disabled = true;
+  ecran.style.display = "none"; $("boite-rtx").style.display = "none"; $("aide").style.display = "";
+  if (effacerEtat === true) etat.textContent = "Choisis un match";
+}
+
+// ── Les matchs et la recherche automatique du flux ──
+async function api(chemin, corps) {
+  const r = await fetch(chemin, corps ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(corps) } : {});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.erreur || `erreur ${r.status}`);
+  return j;
+}
+function heure(iso) { return iso ? new Date(iso).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : ""; }
+async function chargerMatchs() {
+  try {
+    const { matchs } = await api("/api/matchs");
+    const boite = $("matchs");
+    boite.textContent = "";
+    if (!matchs.length) { boite.innerHTML = '<p style="color:var(--doux);margin:4px">Aucun match diffusé pour l\'instant.</p>'; return; }
+    for (const m of matchs.slice(0, 60)) {
+      const b = document.createElement("button");
+      b.className = "match"; b.dataset.id = m.id;
+      const s = document.createElement("span"); s.className = "sport";
+      if (m.enDirect) { const d = document.createElement("span"); d.className = "direct"; d.textContent = "EN DIRECT"; s.append(d); }
+      s.append(m.sport + (m.enDirect ? "" : ` · ${heure(m.debut)}`));
+      const t = document.createElement("span"); t.className = "titre"; t.textContent = m.titre;
+      b.append(s, t);
+      b.onclick = () => regarder(m, b);
+      boite.append(b);
+    }
+  } catch (e) {
+    $("matchs").innerHTML = "";
+    const p = document.createElement("p"); p.style.color = "var(--doux)"; p.textContent = "Liste indisponible : " + e.message;
+    $("matchs").append(p);
+  }
+}
+let suivi = null;
+async function regarder(m, bouton) {
+  document.querySelectorAll(".match").forEach((x) => x.classList.toggle("choisi", x === bouton));
+  arreter(false);
+  etat.textContent = `Recherche de la vidéo de ${m.titre}…`;
+  clearInterval(suivi);
+  suivi = setInterval(async () => { try { const e = await api("/api/etat"); if (e.occupe) etat.textContent = e.message; } catch {} }, 1000);
+  try {
+    const r = await api("/api/regarder", { id: m.id });
+    clearInterval(suivi);
+    lireAdresse(r.flux, r.site);
+  } catch (e) {
+    clearInterval(suivi);
+    etat.textContent = "Pas de vidéo : " + e.message;
+  }
+}
+$("connexion").onclick = async () => {
+  try { etat.textContent = (await api("/api/connexion", {})).message; } catch (e) { etat.textContent = "Connexion impossible : " + e.message; }
+};
+$("lire").onclick = () => {
+  const a = $("adresse").value.trim();
+  if (!/^https?:\/\//i.test(a)) { etat.textContent = "Colle d'abord une adresse qui commence par https://"; return; }
+  lireAdresse(a, "https://www.winamax.fr");
+};
+$("choisir").onclick = async () => {
+  try {
+    await brancher(await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 60 }, displaySurface: "browser" },
+      audio: { suppressLocalAudioPlayback: true, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      preferCurrentTab: false, selfBrowserSurface: "exclude", surfaceSwitching: "include", systemAudio: "exclude",
+    }));
+  } catch (e) { etat.textContent = e.name === "NotAllowedError" ? "Partage annulé." : "Impossible de filmer l'onglet : " + e.message; }
+};
+$("arreter").onclick = () => { arreter(); api("/api/arreter", {}).catch(() => {}); };
+$("mode").onchange = () => { garder("mode", $("mode").value); afficherMode(); };
+$("nettete").oninput = () => garder("nettete", Number($("nettete").value));
+$("eclat").oninput = () => garder("eclat", Number($("eclat").value));
+$("comparer").onclick = () => { coupe = !coupe; $("comparer").classList.toggle("actif", coupe); };
+$("plein").onclick = () => document.documentElement.requestFullscreen?.();
+document.addEventListener("fullscreenchange", () => document.body.classList.toggle("plein", !!document.fullscreenElement));
+
+// ── Recadrage (onglet filmé) ──
+let debutTrace = null;
+function ouvrirRecadrage() {
+  if (!actif || !source.videoWidth) return;
+  const a = $("apercu");
+  a.width = source.videoWidth; a.height = source.videoHeight;
+  a.getContext("2d").drawImage(source, 0, 0);
+  $("zone").style.display = "none";
+  $("recadrage").style.display = "grid";
+}
+const fermerRecadrage = () => { $("recadrage").style.display = "none"; debutTrace = null; };
+$("recadrer").onclick = ouvrirRecadrage;
+function pointRelatif(ev) {
+  const r = $("apercu").getBoundingClientRect();
+  return { x: Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height)), r };
+}
+const rectangle = (a, b) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), l: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) });
+$("apercu").onpointerdown = (ev) => { debutTrace = pointRelatif(ev); $("apercu").setPointerCapture(ev.pointerId); };
+$("apercu").onpointermove = (ev) => {
+  if (!debutTrace) return;
+  const p = pointRelatif(ev), z = rectangle(debutTrace, p);
+  Object.assign($("zone").style, { display: "block", left: z.x * p.r.width + "px", top: z.y * p.r.height + "px", width: z.l * p.r.width + "px", height: z.h * p.r.height + "px" });
+};
+$("apercu").onpointerup = (ev) => {
+  if (!debutTrace) return;
+  const z = rectangle(debutTrace, pointRelatif(ev));
+  recadre = z.l > 0.02 && z.h > 0.02 ? z : null;
+  if (flux) garder("recadre", recadre);
+  fermerRecadrage();
+};
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") fermerRecadrage(); });
+
+chargerMatchs();
+setInterval(chargerMatchs, 60_000);
+
+// ── Essais ──
+const params = new URLSearchParams(location.search);
+if (params.get("flux")) lireAdresse(params.get("flux"));
+if (params.has("essai")) {
+  // Mire 480×270 : textes fins, lignes, dégradés — de quoi voir la netteté.
+  const c = document.createElement("canvas"); c.width = 480; c.height = 270;
+  const x = c.getContext("2d");
+  (function mire(t) {
+    const g = x.createLinearGradient(0, 0, 480, 270); g.addColorStop(0, "#1b5e20"); g.addColorStop(1, "#2e7d32");
+    x.fillStyle = g; x.fillRect(0, 0, 480, 270);
+    x.strokeStyle = "#e8f5e9"; x.lineWidth = 1;
+    for (let i = 0; i <= 12; i++) { x.beginPath(); x.moveTo(i * 40, 0); x.lineTo(i * 40, 270); x.stroke(); }
+    x.fillStyle = "#fff"; x.font = "11px sans-serif"; x.fillText("BENGALS 21 – 17 SAINTS · Q3 08:41 · 2nd & 7", 10, 18);
+    x.font = "9px sans-serif"; x.fillText("Burrow 18/27 241 yds 2 TD · Carr 15/24 198 yds 1 TD", 10, 260);
+    x.fillStyle = "#ffeb3b"; x.beginPath(); x.ellipse(240 + Math.sin(t / 600) * 150, 140 + Math.cos(t / 800) * 60, 7, 4, t / 300, 0, 7); x.fill();
+    requestAnimationFrame(mire);
+  })(0);
+  flux = c.captureStream(30);
+  source.srcObject = flux;
+  demarrer();
+}
+</script>
+</body>
+</html>
