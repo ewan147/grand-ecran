@@ -4,11 +4,8 @@ Regarder un match diffusé sur **Winamax TV** en grand, plus net, avec le son. U
 
 ## Lancer
 
-```
-node serveur.mjs
-```
-
-Puis ouvrir http://localhost:4390 (Opera GX conseillé).
+Double-clic sur le raccourci **Grand écran** du bureau (`ouvrir.mjs` : démarre le serveur sans fenêtre s'il ne
+tourne pas, puis ouvre la page dans Opera GX). À la main : `node serveur.mjs`, puis http://localhost:4390.
 
 1. La première fois : **Se connecter à Winamax**. Une fenêtre Opera s'ouvre (profil propre au projet,
    `data/profil-opera`) ; tu t'y connectes toi-même, puis tu la fermes.
