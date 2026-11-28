@@ -35,7 +35,8 @@ tourne pas, puis ouvre la page dans Opera GX). À la main : `node serveur.mjs`, 
 
 ## Vérifié (28/11/2026)
 
-- `npm test` : 9 tests verts.
+- `npm test` : 12 tests verts.
 - Chasseur, essai réel : Opera robot caché sur `public/essai-lecteur.html` (flux public de test) → adresse trouvée en 4 s.
 - Netteté, mesurée sur la mire (`?essai`) : détails (laplacien moyen) 4,43 en Lanczos seul → 8,87 au réglage par défaut.
-- **Pas encore vérifié sur un vrai match Winamax** (compte à connecter par Ewan).
+- Vrai match Winamax TV en direct, compte connecté : badge « Connecté », vidéo trouvée en 8 s, lue avec le son.
+  Meilleure qualité proposée pour ce match : 512×288. Les matchs NFL ne sont pas encore essayés.
