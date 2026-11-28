@@ -18,6 +18,7 @@ import { creerOpera } from "./lib/opera.mjs";
 import { trouverFlux } from "./lib/chasseur.mjs";
 import { lireMatchsTv, urlMatch } from "./lib/winamax.mjs";
 import { reserverPort } from "./lib/port.mjs";
+import { etatFenetre, verifierCompte } from "./lib/compte.mjs";
 
 const RACINE = dirname(fileURLToPath(import.meta.url));
 const DATA = join(RACINE, "data");
@@ -33,6 +34,48 @@ function journal(ligne) {
 const opera = creerOpera({ profil: join(DATA, "profil-opera"), port: reserverPort("grand-ecran:winamax") });
 const robot = { occupe: false, message: "prêt", ouvert: null };
 let cacheMatchs = { quand: 0, matchs: [] };
+
+// ── État de la connexion Winamax, affiché sur la page : connecte / non-connecte / en-cours / verification / inconnu ──
+const FICHIER_COMPTE = join(DATA, "compte.json");
+let compte = (() => { try { return JSON.parse(readFileSync(FICHIER_COMPTE, "utf8")); } catch { return { etat: "inconnu" }; } })();
+function noterCompte(etat, detail = "") {
+  if (compte.etat === etat && compte.detail === detail) return;
+  compte = { etat, detail, quand: new Date().toISOString() };
+  try { writeFileSync(FICHIER_COMPTE, JSON.stringify(compte), "utf8"); } catch {}
+  journal(`compte Winamax : ${etat}${detail ? ` (${detail})` : ""}`);
+}
+
+/** Vérifie dans l'Opera robot caché (≈ 15 s) si la connexion est toujours là. */
+async function verifierEnFond() {
+  if (robot.occupe || (await opera.connexionOuverte())) return;
+  robot.occupe = true;
+  noterCompte("verification");
+  try {
+    noterCompte(await verifierCompte(await opera.navigateur()));
+  } catch (e) {
+    noterCompte("inconnu", e.message);
+  } finally {
+    robot.occupe = false;
+  }
+}
+
+/** Fenêtre de connexion ouverte : on regarde toutes les 3 s si Ewan est connecté ; à sa fermeture, on revérifie. */
+let surveillance = null;
+function surveillerConnexion() {
+  clearInterval(surveillance);
+  noterCompte("en-cours", "connecte-toi dans la fenêtre Opera, puis ferme-la");
+  surveillance = setInterval(async () => {
+    if (await opera.connexionOuverte()) {
+      const ws = await opera.adresseWs();
+      const e = ws ? await etatFenetre(ws).catch(() => "inconnu") : "inconnu";
+      if (e === "connecte") noterCompte("en-cours", "connexion vue ✓ ferme maintenant la fenêtre");
+      return;
+    }
+    clearInterval(surveillance);
+    surveillance = null;
+    await verifierEnFond(); // la connexion a-t-elle survécu à la fermeture de la fenêtre ?
+  }, 3000);
+}
 
 async function regarder(id) {
   if (!/^\d+$/.test(String(id))) throw Object.assign(new Error("identifiant de match invalide"), { code: 400 });
@@ -50,9 +93,11 @@ async function regarder(id) {
     });
     robot.ouvert = r;
     robot.message = "flux trouvé";
+    noterCompte("connecte");
     return { flux: r.flux, site: "https://www.winamax.fr" };
   } catch (e) {
     robot.message = `échec : ${e.message}`;
+    if (/te connecter/.test(e.message)) noterCompte("non-connecte");
     journal(`match ${id} : échec — ${e.message}`);
     throw e;
   } finally {
@@ -72,13 +117,19 @@ const routes = {
     if (robot.ouvert) { await robot.ouvert.fermer(); robot.ouvert = null; }
     await opera.ouvrirConnexion("https://www.winamax.fr/paris-sportifs");
     journal("fenêtre de connexion ouverte (visible)");
+    surveillerConnexion();
     return { ok: true, message: "Dans la fenêtre Opera : clique « Se connecter » en haut de Winamax, connecte-toi, coche « Se souvenir de moi » si proposé, puis ferme la fenêtre." };
   },
   "POST /api/arreter": async () => {
     if (robot.ouvert) { await robot.ouvert.fermer(); robot.ouvert = null; }
     return { ok: true };
   },
-  "GET /api/etat": async () => ({ occupe: robot.occupe, message: robot.message, robotEnMarche: await opera.enMarche(), connexionOuverte: await opera.connexionOuverte() }),
+  "POST /api/verifier": async () => {
+    if (robot.occupe) throw Object.assign(new Error("le robot est occupé : réessaie dans un instant"), { code: 409 });
+    verifierEnFond();
+    return { ok: true };
+  },
+  "GET /api/etat": async () => ({ occupe: robot.occupe, message: robot.message, robotEnMarche: await opera.enMarche(), connexionOuverte: await opera.connexionOuverte(), compte }),
 };
 
 const TYPES = { html: "text/html", js: "text/javascript", css: "text/css", svg: "image/svg+xml", png: "image/png" };
